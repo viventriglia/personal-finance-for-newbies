@@ -51,11 +51,14 @@ if df_transactions.empty:
 df_pf = aggregate_by_ticker(df_transactions, in_pf_only=True)
 
 ticker_list = df_pf["ticker_yf"].to_list()
-df_last_closing = get_last_closing_price(ticker_list=ticker_list)
-
-df_j = df_pf[["ticker_yf", "dca", "shares"]].merge(
-    df_last_closing[["ticker_yf", "price"]], how="left", on="ticker_yf"
-)
+df_j = df_pf[["ticker_yf", "dca", "shares"]].copy()
+if ticker_list:
+    df_last_closing = get_last_closing_price(ticker_list=ticker_list)
+    df_j = df_j.merge(
+        df_last_closing[["ticker_yf", "price"]], how="left", on="ticker_yf"
+    )
+else:
+    df_j["price"] = 0.0
 
 expense = df_transactions["ap_amount"].sum()
 fees = df_transactions["fees"].sum().round(2)
@@ -217,9 +220,12 @@ if not df_pf.empty:
 
     st.markdown("***")
 
-st.markdown("## Wealth history")
+st.markdown("## Wealth history of open positions")
 
-fig = plot_wealth(df=df_wealth)
-st.plotly_chart(fig, use_container_width=True, config=PLT_CONFIG)
+if df_wealth.empty:
+    st.info("Your portfolio has no open positions to chart.")
+else:
+    fig = plot_wealth(df=df_wealth)
+    st.plotly_chart(fig, use_container_width=True, config=PLT_CONFIG)
 
 write_disclaimer()

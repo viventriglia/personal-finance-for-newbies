@@ -19,28 +19,43 @@ from database.fetch import save_user_target_weights
 
 
 class WealthHistoryTest(unittest.TestCase):
-    def test_sold_assets_remain_in_historical_valuations(self):
+    def test_history_requests_only_open_positions_and_keeps_partial_sales(self):
         days = pd.to_datetime(["2025-01-03", "2025-01-04", "2025-01-06", "2025-01-07"])
         transactions = pd.DataFrame(
             {
-                "ticker_yf": ["AAA.MI", "BBB.MI", "AAA.MI", "BBB.MI"],
+                "ticker_yf": ["LCWD.MI", "BBB.MI", "LCWD.MI", "BBB.MI"],
                 "transaction_date": [days[0], days[0], days[2], days[3]],
-                "shares": [1, 1, -1, -1],
-                "ap_amount": [100.0, 100.0, -150.0, -100.0],
+                "shares": [1, 2, -1, -1],
+                "ap_amount": [100.0, 200.0, -150.0, -110.0],
             }
         )
         prices = {
-            "AAA.MI": pd.Series([100.0, 150.0], index=days[[0, 2]]),
-            "BBB.MI": pd.Series([100.0, 100.0, 100.0], index=days[[0, 2, 3]]),
+            "BBB.MI": pd.Series([100.0, 110.0, 110.0], index=days[[0, 2, 3]]),
         }
         with patch("core.aggregation.get_full_price_history", return_value=prices) as load:
             wealth = get_wealth_history(transactions)
-        load.assert_called_once_with(["AAA.MI", "BBB.MI"])
-        self.assertEqual(wealth.loc[days, "ap_daily_value"].tolist(), [200, 200, 100, 0])
-        self.assertEqual(wealth.loc[days[-1], "ap_cum_pnl"], 50)
+        load.assert_called_once_with(["BBB.MI"])
+        self.assertEqual(wealth.loc[days, "ap_daily_value"].tolist(), [200, 200, 220, 110])
+        self.assertEqual(wealth.loc[days, "ap_cum_spent"].tolist(), [200, 200, 200, 90])
+        self.assertEqual(wealth.loc[days[-1], "ap_cum_pnl"], 20)
         self.assertFalse(wealth.loc[days[1], "is_pricing_day"])
         returns = get_portfolio_return_series(wealth).loc[days[0]:days[-1]]
-        self.assertEqual(returns.tolist(), [0.25, 0.0])
+        self.assertAlmostEqual(returns.loc[days[2]], 0.10)
+        self.assertAlmostEqual(returns.loc[days[3]], 0.0)
+
+    def test_closed_portfolio_does_not_request_prices(self):
+        transactions = pd.DataFrame(
+            {
+                "ticker_yf": ["LCWD.MI", "LCWD.MI"],
+                "transaction_date": pd.to_datetime(["2025-01-03", "2025-01-06"]),
+                "shares": [1, -1],
+                "ap_amount": [100.0, -150.0],
+            }
+        )
+        with patch("core.aggregation.get_full_price_history") as load:
+            wealth = get_wealth_history(transactions)
+        load.assert_not_called()
+        self.assertTrue(wealth.empty)
 
     def test_weekend_purchase_uses_the_most_recent_quote(self):
         friday, saturday, monday = pd.to_datetime(

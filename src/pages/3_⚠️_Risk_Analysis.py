@@ -56,8 +56,14 @@ df_n_shares = (
     .sort_values("n_shares", ascending=False)
 )
 shares = df_n_shares.loc[df_n_shares["n_shares"].ne(0), "n_shares"]
+if shares.empty:
+    st.warning("Your portfolio has no open positions to analyse.")
+    st.stop()
+
 df_wealth = get_wealth_history(df_transactions)
-transaction_dates = df_transactions["transaction_date"].dt.normalize()
+transaction_dates = df_transactions.loc[
+    df_transactions["ticker_yf"].isin(shares.index), "transaction_date"
+].dt.normalize()
 analysis_dates = df_wealth.index[
     df_wealth["is_pricing_day"] | df_wealth.index.isin(transaction_dates)
 ]
@@ -99,6 +105,7 @@ first_day, last_day = col_c_mid.select_slider(
 st.markdown("***")
 
 st.markdown("## Portfolio Risk-Adjusted Performance")
+st.caption("Portfolio metrics use the history of positions currently open.")
 
 # 1. Impostazione del Risk Free Rate Dinamico
 default_rf = get_risk_free_rate_last_value(decimal=False)
@@ -145,10 +152,6 @@ col_c.metric(
 )
 
 st.markdown("***")
-
-if shares.empty:
-    st.info("Your portfolio has no open positions for the composition charts.")
-    st.stop()
 
 df_common_history = get_max_common_history(ticker_list=shares.index.to_list()).ffill()
 selected_prices = df_common_history.loc[first_day:last_day]

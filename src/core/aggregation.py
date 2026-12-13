@@ -41,10 +41,14 @@ def aggregate_by_ticker(df: pd.DataFrame, in_pf_only: bool = False) -> pd.DataFr
 
 @st.cache_data(ttl=10 * CACHE_EXPIRE_SECONDS, show_spinner=False)
 def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
+    """Value the historical holdings of instruments still in the portfolio."""
     today = pd.Timestamp(datetime.now().date())
     transaction_days = pd.to_datetime(df_transactions["transaction_date"]).dt.normalize()
     transactions = df_transactions.assign(transaction_date=transaction_days)
     transactions = transactions[transactions["transaction_date"].le(today)]
+    net_shares = transactions.groupby("ticker_yf", sort=False)["shares"].sum()
+    ticker_list = net_shares.index[net_shares.ne(0)].to_list()
+    transactions = transactions[transactions["ticker_yf"].isin(ticker_list)]
     if transactions.empty:
         return pd.DataFrame(
             columns=[
@@ -58,7 +62,6 @@ def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
         )
 
     date_range = pd.date_range(transactions["transaction_date"].min(), today, freq="D")
-    ticker_list = transactions["ticker_yf"].unique().tolist()
     quotes = pd.DataFrame(get_full_price_history(ticker_list))
     prices = quotes.reindex(quotes.index.union(date_range)).sort_index().ffill()
     prices = prices.reindex(date_range)
