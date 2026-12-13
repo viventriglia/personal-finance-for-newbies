@@ -8,7 +8,6 @@ from core.risk import (
     get_drawdown,
     get_max_dd,
     get_portfolio_relative_risk_contribution,
-    period_risk_free_rate,
     sharpe_ratio,
     sortino_ratio,
     calmar_ratio,
@@ -152,11 +151,10 @@ if days_without_valuation:
 
 if not pf_returns.empty:
     frequency_label = {"Day": "daily", "Week": "weekly", "Month": "monthly"}[freq]
-    target_return = period_risk_free_rate(rf_decimal, periods_per_yr)
-    below_target = int(pf_returns.lt(target_return).sum())
+    negative_count = int(pf_returns.lt(0).sum())
     st.caption(
         f"Annualized estimates from {len(pf_returns):,} {frequency_label} returns. "
-        f"{below_target:,} fell below the risk-free rate for the period."
+        f"{negative_count:,} were negative."
     )
 
 sharpe = sharpe_ratio(pf_returns, periods_per_yr, rf_decimal)
@@ -173,7 +171,7 @@ col_s.metric(
 col_so.metric(
     "Sortino Ratio",
     f"{sortino:.2f}" if isfinite(sortino) else None,
-    help="Measures excess return per unit of downside deviation below the risk-free rate.",
+    help="Divides annualized excess return by the annualized standard deviation of negative returns.",
 )
 col_c.metric(
     "Calmar Ratio",

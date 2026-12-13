@@ -24,15 +24,16 @@ def sharpe_ratio(
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
 def sortino_ratio(
-    returns: pd.Series, trading_days: int = 252, risk_free_rate: float = 0.0
-) -> float:
-    excess = returns.dropna() - period_risk_free_rate(risk_free_rate, trading_days)
-    if len(excess) < 2:
+    returns: pd.Series, trading_days: int = 252, risk_free_rate: float = 1.0
+):
+    annualised_ret = returns.mean() * trading_days
+    negative_returns = returns[returns < 0]
+    if len(negative_returns) < 2:
         return np.nan
-    downside_deviation = np.sqrt(excess.clip(upper=0).pow(2).mean())
-    if downside_deviation == 0:
+    downside_std = negative_returns.std() * np.sqrt(trading_days)
+    if downside_std == 0:
         return np.nan
-    return excess.mean() / downside_deviation * np.sqrt(trading_days)
+    return (annualised_ret - risk_free_rate) / downside_std
 
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)

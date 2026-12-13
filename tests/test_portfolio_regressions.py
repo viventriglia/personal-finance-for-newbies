@@ -139,7 +139,7 @@ class ClassReturnsTest(unittest.TestCase):
 
 
 class RiskRatiosTest(unittest.TestCase):
-    def test_period_target_and_full_sample_downside(self):
+    def test_sharpe_uses_period_risk_free_rate(self):
         annual_target = 0.10
         periods_per_year = 4
         period_target = 1.10 ** 0.25 - 1
@@ -149,9 +149,12 @@ class RiskRatiosTest(unittest.TestCase):
             sharpe_ratio(returns, periods_per_year, annual_target),
             2 * 0.02 / sqrt(0.0038 / 3),
         )
+
+    def test_sortino_uses_standard_deviation_of_negative_returns(self):
+        returns = pd.Series([0.04, -0.02, -0.04, 0.06, float("nan")])
         self.assertAlmostEqual(
-            sortino_ratio(returns, periods_per_year, annual_target),
-            2 * 0.02 / sqrt(0.0002 / 4),
+            sortino_ratio(returns, trading_days=4, risk_free_rate=0.10),
+            -0.06 / (2 * sqrt(0.0002)),
         )
         self.assertTrue(pd.isna(sortino_ratio(pd.Series([0.01, 0.02]))))
 
