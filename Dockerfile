@@ -1,14 +1,25 @@
-FROM python:3.10-slim AS dependencies
+FROM python:3.10-slim AS build-tools
 
 COPY --from=ghcr.io/astral-sh/uv:0.7.14 /uv /usr/local/bin/uv
-ENV UV_NO_CACHE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 
+FROM build-tools AS lock-export
 WORKDIR /build
 COPY pyproject.toml poetry.lock ./
-RUN uv tool run --isolated --from poetry==2.1.4 --with poetry-plugin-export==1.9.0 \
-      poetry export --only main --format requirements.txt --output requirements.txt \
-    && uv venv /opt/venv \
-    && uv pip sync --python /opt/venv/bin/python --require-hashes requirements.txt
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv tool run --isolated --from poetry==2.1.4 --with poetry-plugin-export==1.9.0 \
+      poetry export --only main --format requirements.txt --output requirements.txt
+
+FROM build-tools AS dependencies
+COPY --from=lock-export /build/requirements.txt /tmp/requirements.txt
+# Keep the numerical libraries and drop their upstream tests and Plotly's notebook extension.
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv venv /opt/venv \
+    && uv pip sync --python /opt/venv/bin/python --require-hashes /tmp/requirements.txt \
+    && site_packages="$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    && find "$site_packages/numpy" "$site_packages/pandas" "$site_packages/scipy" "$site_packages/pyarrow" \
+       -type d -name tests -prune -exec rm -rf {} + \
+    && rm -rf /opt/venv/share/jupyter "$site_packages/jupyterlab_plotly"
 
 FROM python:3.10-slim
 
@@ -16,7 +27,7 @@ RUN groupadd --system --gid 10001 pfn \
     && useradd --system --uid 10001 --gid pfn --create-home pfn
 
 WORKDIR /app
-COPY --from=dependencies /opt/venv /opt/venv
+COPY --link --from=dependencies /opt/venv /opt/venv
 COPY src/ ./src/
 COPY images/ ./images/
 COPY .streamlit/config.toml ./.streamlit/config.toml

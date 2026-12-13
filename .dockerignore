@@ -1,6 +1,7 @@
 .streamlit/secrets.toml
 .env
-__pycache__
+**/__pycache__/
+**/*.py[cod]
 .git
 .venv/
 .vscode/
