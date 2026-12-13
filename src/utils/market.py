@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from math import isfinite
 
 import streamlit as st
 import yfinance as yf
@@ -80,7 +81,8 @@ def get_full_price_history(ticker_list: list[str]) -> dict:
             "Close"
         ].rename(ticker_)
 
-        df_history[ticker_].index = pd.to_datetime(df_history[ticker_].index.date)
+        dates = pd.DatetimeIndex(df_history[ticker_].index).tz_localize(None)
+        df_history[ticker_].index = dates.normalize()
 
     return df_history
 
@@ -92,19 +94,23 @@ def get_max_common_history(ticker_list: list[str]) -> pd.DataFrame:
         [full_history[t_] for t_ in ticker_list],
         axis=1,
     )
-    first_idx = df_full_history.apply(pd.Series.first_valid_index).max()
-    return df_full_history.loc[first_idx:]
+    first_valid_dates = df_full_history.apply(pd.Series.first_valid_index).dropna()
+    if first_valid_dates.empty:
+        return df_full_history.iloc[:0]
+    return df_full_history.loc[first_valid_dates.max():]
 
 
 @st.cache_data(ttl=10 * CACHE_EXPIRE_SECONDS, show_spinner=False)
 def get_risk_free_rate_last_value(decimal: bool = False) -> float:
     try:
         df_ecb = pd.read_html(
-            io="http://www.ecb.europa.eu/stats/financial_markets_and_interest_rates/euro_short-term_rate/html/index.en.html"
+            io="https://www.ecb.europa.eu/stats/financial_markets_and_interest_rates/euro_short-term_rate/html/index.en.html"
         )[0]
         risk_free_rate = float(df_ecb.iloc[0, 1])
+        if not isfinite(risk_free_rate):
+            raise ValueError("Missing ECB rate")
     except Exception:
-        risk_free_rate = 2
+        risk_free_rate = 2.0
     if decimal:
         risk_free_rate = risk_free_rate / 100
     return risk_free_rate

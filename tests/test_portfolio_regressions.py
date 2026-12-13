@@ -1,0 +1,127 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from core.aggregation import get_wealth_history
+from core.returns import (
+    get_period_returns,
+    get_portfolio_return_series,
+    get_rolling_returns,
+)
+from core.risk import get_portfolio_relative_risk_contribution
+from database.fetch import save_user_target_weights
+
+
+class WealthHistoryTest(unittest.TestCase):
+    def test_sold_assets_remain_in_historical_valuations(self):
+        days = pd.to_datetime(["2025-01-03", "2025-01-04", "2025-01-06", "2025-01-07"])
+        transactions = pd.DataFrame(
+            {
+                "ticker_yf": ["AAA.MI", "BBB.MI", "AAA.MI", "BBB.MI"],
+                "transaction_date": [days[0], days[0], days[2], days[3]],
+                "shares": [1, 1, -1, -1],
+                "ap_amount": [100.0, 100.0, -150.0, -100.0],
+            }
+        )
+        prices = {
+            "AAA.MI": pd.Series([100.0, 150.0], index=days[[0, 2]]),
+            "BBB.MI": pd.Series([100.0, 100.0, 100.0], index=days[[0, 2, 3]]),
+        }
+        with patch("core.aggregation.get_full_price_history", return_value=prices) as load:
+            wealth = get_wealth_history(transactions)
+        load.assert_called_once_with(["AAA.MI", "BBB.MI"])
+        self.assertEqual(wealth.loc[days, "ap_daily_value"].tolist(), [200, 200, 100, 0])
+        self.assertEqual(wealth.loc[days[-1], "ap_cum_pnl"], 50)
+        self.assertFalse(wealth.loc[days[1], "is_pricing_day"])
+        returns = get_portfolio_return_series(wealth).loc[days[0]:days[-1]]
+        self.assertEqual(returns.tolist(), [0.25, 0.0])
+
+    def test_weekend_purchase_uses_the_most_recent_quote(self):
+        friday, saturday, monday = pd.to_datetime(
+            ["2025-01-03", "2025-01-04", "2025-01-06"]
+        )
+        transactions = pd.DataFrame(
+            {
+                "ticker_yf": ["AAA.MI"],
+                "transaction_date": [saturday],
+                "shares": [1],
+                "ap_amount": [100.0],
+            }
+        )
+        prices = {"AAA.MI": pd.Series([100.0, 110.0], index=[friday, monday])}
+        with patch("core.aggregation.get_full_price_history", return_value=prices):
+            wealth = get_wealth_history(transactions)
+        self.assertEqual(wealth.loc[saturday, "ap_daily_value"], 100)
+        monthly = get_portfolio_return_series(wealth, period="ME", last_day=monday)
+        self.assertAlmostEqual(monthly.iloc[0], 0.10)
+
+
+class ClassReturnsTest(unittest.TestCase):
+    def setUp(self):
+        self.prices = pd.DataFrame(
+            {"AAA.MI": [100, 110, 132, 125], "BBB.MI": [100, 110, 110, 117]},
+            index=pd.bdate_range("2025-01-06", periods=4),
+        )
+        self.shares = pd.Series({"BBB.MI": 1, "AAA.MI": 3})
+        self.registry = pd.DataFrame(
+            {"ticker_yf": ["AAA.MI", "BBB.MI"], "asset_class": ["Stocks", "Stocks"]}
+        )
+
+    def test_daily_weekly_and_rolling_use_the_class_basket_value(self):
+        daily = get_period_returns(
+            self.prices, self.registry, self.shares, None, "asset_class"
+        )["Stocks"]
+        weekly = get_period_returns(
+            self.prices, self.registry, self.shares, "W", "asset_class"
+        )["Stocks"]
+        rolling = get_rolling_returns(
+            self.prices, self.registry, self.shares, 2, "asset_class"
+        )["Stocks"]
+        self.assertAlmostEqual(daily.iloc[0], 0.10)
+        self.assertAlmostEqual(daily.iloc[1], 0.15)
+        self.assertAlmostEqual(weekly.iloc[0], 492 / 400 - 1)
+        self.assertAlmostEqual(rolling.iloc[2], 506 / 400 - 1)
+
+    def test_class_contributions_sum_the_underlying_ticker_contributions(self):
+        shares = self.shares.to_frame("n_shares")
+        ticker_risk = get_portfolio_relative_risk_contribution(
+            self.prices, shares, self.registry, "ticker"
+        )
+        class_risk = get_portfolio_relative_risk_contribution(
+            self.prices, shares, self.registry, "asset_class"
+        )
+        self.assertAlmostEqual(ticker_risk.loc["AAA.MI", "pf_weight"], 375 / 492)
+        self.assertAlmostEqual(ticker_risk["relative_risk_contribution"].sum(), 1)
+        pd.testing.assert_series_equal(
+            class_risk.loc["Stocks"], ticker_risk.sum(), check_names=False
+        )
+
+
+class TargetWeightsTest(unittest.TestCase):
+    def test_invalid_targets_are_rejected_before_touching_mongo(self):
+        for targets in (
+            {"AAA.MI": 40, "BBB.MI": 20},
+            {"AAA.MI": 110, "BBB.MI": -10},
+            {"AAA.MI": float("nan"), "BBB.MI": 100},
+        ):
+            with self.subTest(targets=targets), patch(
+                "database.fetch.init_connection"
+            ) as connect:
+                with self.assertRaises(ValidationError):
+                    save_user_target_weights("test-user", "Tickers", targets)
+                connect.assert_not_called()
+
+    def test_valid_targets_are_saved(self):
+        targets = {"AAA.MI": 60.0, "BBB.MI": 40.0}
+        with patch("database.fetch.init_connection") as connect:
+            save_user_target_weights("test-user", "Tickers", targets)
+        call = connect.return_value["pfn"]["target_weights"].update_one.call_args
+        self.assertEqual(call.args[0], {"user_id": "test-user", "level": "Tickers"})
+        self.assertEqual(call.args[1]["$set"]["targets"], targets)
+        self.assertTrue(call.kwargs["upsert"])

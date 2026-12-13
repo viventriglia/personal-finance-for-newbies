@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
+from pydantic import ValidationError
 
 from utils.var import (
     GLOBAL_STREAMLIT_STYLE,
@@ -16,6 +17,7 @@ from utils.ui import (
 from core.aggregation import aggregate_by_ticker, format_actions
 from utils.market import get_last_closing_price
 from database.fetch import get_user_target_weights, save_user_target_weights
+from database.models import TargetWeightModel
 
 st.set_page_config(
     page_title="PFN | Rebalancing",
@@ -44,6 +46,10 @@ if df_transactions.empty:
     st.stop()
 
 df_pf = aggregate_by_ticker(df_transactions, in_pf_only=True)
+if df_pf.empty:
+    st.warning("Your portfolio has no open positions to rebalance.")
+    st.stop()
+
 ticker_list = df_pf["ticker_yf"].to_list()
 df_last_closing = get_last_closing_price(ticker_list=ticker_list)
 
@@ -90,7 +96,8 @@ st.markdown(
 )
 
 user_id = st.session_state["user"]
-saved_targets = get_user_target_weights(user_id, level_ui)
+is_mock = st.session_state.get("is_mock", False)
+saved_targets = None if is_mock else get_user_target_weights(user_id, level_ui)
 
 df_editor = df_grouped[[level_col, "current_weight"]].copy()
 
@@ -120,19 +127,22 @@ edited_df = st.data_editor(
     use_container_width=True,
 )
 
-if st.button("💾 Save these targets as default for " + level_ui):
-    targets_dict = dict(zip(edited_df[level_col], edited_df["target_weight"]))
-    save_user_target_weights(user_id, level_ui, targets_dict)
-    st.toast("Target weights saved to database!", icon="✅")
-
-total_target = edited_df["target_weight"].sum()
-
-if not np.isclose(total_target, 100.0, atol=0.1):
-    st.error(f"Target weights must sum to 100%. Current sum: **{total_target:.1f}%**")
+targets_dict = dict(zip(edited_df[level_col], edited_df["target_weight"]))
+try:
+    validated_targets = TargetWeightModel(
+        user_id=user_id, level=level_ui, targets=targets_dict
+    ).targets
+except ValidationError as error:
+    reason = error.errors()[0].get("ctx", {}).get("error")
+    st.error(str(reason) if reason else "Enter a valid weight for every target.")
     st.stop()
-else:
-    st.success(f"Weights are perfectly balanced (Sum: {total_target:.1f}%)")
 
+st.success(f"Weights sum to {sum(validated_targets.values()):.1f}%.")
+if is_mock:
+    st.caption("Demo targets apply to this simulation only.")
+elif st.button("💾 Save these targets as default for " + level_ui):
+    save_user_target_weights(user_id, level_ui, validated_targets)
+    st.toast("Target weights saved to database!", icon="✅")
 
 st.markdown("---")
 st.markdown("## Rebalancing")
