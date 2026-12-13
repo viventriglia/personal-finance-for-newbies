@@ -1,5 +1,6 @@
 import sys
 import unittest
+from math import sqrt
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,11 +15,30 @@ from core.returns import (
     get_portfolio_return_series,
     get_rolling_returns,
 )
-from core.risk import get_portfolio_relative_risk_contribution
+from core.risk import get_portfolio_relative_risk_contribution, sharpe_ratio, sortino_ratio
 from database.fetch import save_user_target_weights
+from utils.plot import plot_wealth
 
 
 class WealthHistoryTest(unittest.TestCase):
+    def test_wealth_chart_leaves_missing_valuations_as_gaps(self):
+        days = pd.date_range("2025-01-03", periods=4)
+        history = pd.DataFrame(
+            {
+                "ap_daily_value": [100.0, float("nan"), 0.0, 110.0],
+                "ap_cum_spent": [100.0, 100.0, 0.0, 100.0],
+            },
+            index=days,
+        )
+        history["diff_previous_day"] = history["ap_daily_value"].diff()
+        history["ap_cum_pnl"] = history["ap_daily_value"] - history["ap_cum_spent"]
+        market_value, capital = plot_wealth(history).data
+        self.assertIsNone(market_value.stackgroup)
+        self.assertFalse(market_value.connectgaps)
+        self.assertTrue(pd.isna(market_value.y[1]))
+        self.assertEqual(market_value.y[2], 0)
+        self.assertEqual(capital.y[1], 100)
+
     def test_history_requests_only_open_positions_and_keeps_partial_sales(self):
         days = pd.to_datetime(["2025-01-03", "2025-01-04", "2025-01-06", "2025-01-07"])
         transactions = pd.DataFrame(
@@ -116,6 +136,24 @@ class ClassReturnsTest(unittest.TestCase):
         pd.testing.assert_series_equal(
             class_risk.loc["Stocks"], ticker_risk.sum(), check_names=False
         )
+
+
+class RiskRatiosTest(unittest.TestCase):
+    def test_period_target_and_full_sample_downside(self):
+        annual_target = 0.10
+        periods_per_year = 4
+        period_target = 1.10 ** 0.25 - 1
+        returns = period_target + pd.Series([0.06, 0.04, -0.01, -0.01, float("nan")])
+
+        self.assertAlmostEqual(
+            sharpe_ratio(returns, periods_per_year, annual_target),
+            2 * 0.02 / sqrt(0.0038 / 3),
+        )
+        self.assertAlmostEqual(
+            sortino_ratio(returns, periods_per_year, annual_target),
+            2 * 0.02 / sqrt(0.0002 / 4),
+        )
+        self.assertTrue(pd.isna(sortino_ratio(pd.Series([0.01, 0.02]))))
 
 
 class TargetWeightsTest(unittest.TestCase):

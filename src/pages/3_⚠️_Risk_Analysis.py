@@ -8,6 +8,7 @@ from core.risk import (
     get_drawdown,
     get_max_dd,
     get_portfolio_relative_risk_contribution,
+    period_risk_free_rate,
     sharpe_ratio,
     sortino_ratio,
     calmar_ratio,
@@ -71,6 +72,17 @@ if len(analysis_dates) < 2:
     st.warning("There is not enough history to analyse this portfolio.")
     st.stop()
 
+valuations = df_wealth["ap_daily_value"]
+priced_dates = analysis_dates[valuations.loc[analysis_dates].notna()]
+default_range = [analysis_dates[0], analysis_dates[-1]]
+if len(priced_dates):
+    last_priced_date = priced_dates[-1]
+    missing_valuations = valuations.loc[:last_priced_date].isna()
+    if missing_valuations.any():
+        last_gap = missing_valuations[missing_valuations].index[-1]
+        priced_dates = priced_dates[priced_dates > last_gap]
+    default_range = [priced_dates[0], last_priced_date]
+
 st.markdown("## Global settings")
 
 col_l_up, col_r_up = st.columns([1, 1], gap="small")
@@ -97,8 +109,9 @@ col_l_mid, col_c_mid, col_r_mid = st.columns([0.3, 1, 0.3], gap="small")
 first_day, last_day = col_c_mid.select_slider(
     "Select a time slice:",
     options=analysis_dates,
-    value=[analysis_dates[0], analysis_dates[-1]],
+    value=default_range,
     format_func=lambda value: str(value)[:10],
+    help="Starts with the latest continuous stretch of complete valuations when available.",
     label_visibility="collapsed",
 )
 
@@ -113,6 +126,7 @@ default_rf = get_risk_free_rate_last_value(decimal=False)
 col_rf, col_info = st.columns([1, 2])
 rf_input_pct = col_rf.number_input(
     "Risk-Free Rate (%)",
+    min_value=-100.0,
     value=default_rf,
     step=0.1,
     help=(
@@ -127,7 +141,23 @@ periods_per_yr = MULTIPLIERS[freq]
 
 pf_returns = get_portfolio_return_series(
     df_wealth, period=DICT_FREQ_RESAMPLE[freq], first_day=first_day, last_day=last_day
-)
+).dropna()
+
+days_without_valuation = int(valuations.loc[first_day:last_day].isna().sum())
+if days_without_valuation:
+    st.warning(
+        f"The selected range has {days_without_valuation:,} days without a complete "
+        "valuation. Ratios use the returns that could be calculated."
+    )
+
+if not pf_returns.empty:
+    frequency_label = {"Day": "daily", "Week": "weekly", "Month": "monthly"}[freq]
+    target_return = period_risk_free_rate(rf_decimal, periods_per_yr)
+    below_target = int(pf_returns.lt(target_return).sum())
+    st.caption(
+        f"Annualized estimates from {len(pf_returns):,} {frequency_label} returns. "
+        f"{below_target:,} fell below the risk-free rate for the period."
+    )
 
 sharpe = sharpe_ratio(pf_returns, periods_per_yr, rf_decimal)
 sortino = sortino_ratio(pf_returns, periods_per_yr, rf_decimal)
@@ -143,7 +173,7 @@ col_s.metric(
 col_so.metric(
     "Sortino Ratio",
     f"{sortino:.2f}" if isfinite(sortino) else None,
-    help="Measures excess return per unit of downside risk (only negative volatility).",
+    help="Measures excess return per unit of downside deviation below the risk-free rate.",
 )
 col_c.metric(
     "Calmar Ratio",

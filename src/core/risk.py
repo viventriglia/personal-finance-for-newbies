@@ -7,29 +7,32 @@ import numpy as np
 from utils.var import CACHE_EXPIRE_SECONDS, TRADING_DAYS_YEAR
 
 
+def period_risk_free_rate(annual_rate: float, periods_per_year: int) -> float:
+    return (1 + annual_rate) ** (1 / periods_per_year) - 1
+
+
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
 def sharpe_ratio(
-    returns: pd.Series, trading_days: int = 252, risk_free_rate: float = 1.0
+    returns: pd.Series, trading_days: int = 252, risk_free_rate: float = 0.0
 ) -> float:
-    annualised_ret = returns.mean() * trading_days
-    std = returns.std() * np.sqrt(trading_days)
+    excess = returns - period_risk_free_rate(risk_free_rate, trading_days)
+    std = excess.std()
     if std == 0:
         return np.nan
-    return (annualised_ret - risk_free_rate) / std
+    return excess.mean() / std * np.sqrt(trading_days)
 
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
 def sortino_ratio(
-    returns: pd.Series, trading_days: int = 252, risk_free_rate: float = 1.0
-):
-    annualised_ret = returns.mean() * trading_days
-    negative_returns = returns[returns < 0]
-    if len(negative_returns) < 2:
+    returns: pd.Series, trading_days: int = 252, risk_free_rate: float = 0.0
+) -> float:
+    excess = returns.dropna() - period_risk_free_rate(risk_free_rate, trading_days)
+    if len(excess) < 2:
         return np.nan
-    downside_std = negative_returns.std() * np.sqrt(trading_days)
-    if downside_std == 0:
+    downside_deviation = np.sqrt(excess.clip(upper=0).pow(2).mean())
+    if downside_deviation == 0:
         return np.nan
-    return (annualised_ret - risk_free_rate) / downside_std
+    return excess.mean() / downside_deviation * np.sqrt(trading_days)
 
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)

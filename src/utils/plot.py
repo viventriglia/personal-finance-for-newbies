@@ -52,13 +52,19 @@ def plot_pnl_by_asset_class(
 
 
 def plot_wealth(df: pd.DataFrame) -> go.Figure:
-    fig = px.area(
-        data_frame=df, x=df.index, y="ap_daily_value", custom_data=["diff_previous_day"]
-    )
-    fig.update_traces(
-        hovertemplate=(
-            "Portfolio value: <b>%{y:,.0f}€</b>"
-            "<extra>P&L vs previous day: %{customdata:,.0f}€</extra>"
+    fig = go.Figure(
+        go.Scatter(
+            x=df.index,
+            y=df["ap_daily_value"],
+            mode="lines",
+            name="Market value",
+            connectgaps=False,
+            line=dict(color="lightskyblue"),
+            customdata=df["diff_previous_day"],
+            hovertemplate=(
+                "Market value: <b>%{y:,.0f}€</b>"
+                "<extra>Change since previous day: %{customdata:,.0f}€</extra>"
+            ),
         )
     )
     fig.add_trace(
@@ -66,12 +72,12 @@ def plot_wealth(df: pd.DataFrame) -> go.Figure:
             x=df.index,
             y=df["ap_cum_spent"],
             mode="lines",
-            name="Cumulative Spent",
-            line=dict(dash="6px", width=1.5, color="bisque"),
+            name="Net capital invested",
+            line=dict(dash="dash", width=1.5, color="bisque", shape="hv"),
             customdata=df["ap_cum_pnl"],
             hovertemplate=(
-                "Invested capital: <b>%{y:,.0f}€</b>"
-                "<extra>Ap-/De-preciation: %{customdata:,.0f}€</extra>"
+                "Net capital invested: <b>%{y:,.0f}€</b>"
+                "<extra>Value minus net capital: %{customdata:,.0f}€</extra>"
             ),
         )
     )
@@ -83,7 +89,7 @@ def plot_wealth(df: pd.DataFrame) -> go.Figure:
         margin=dict(l=0, r=0, t=20, b=20),
         xaxis=dict(title=""),
         yaxis=dict(title="", showgrid=False, tickformat=",.0f", ticksuffix=" €"),
-        showlegend=False,
+        legend=dict(orientation="h"),
     )
     return fig
 
