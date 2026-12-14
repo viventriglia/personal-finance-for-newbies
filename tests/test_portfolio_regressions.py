@@ -22,22 +22,28 @@ from utils.plot import plot_wealth
 
 class WealthHistoryTest(unittest.TestCase):
     def test_wealth_chart_leaves_missing_valuations_as_gaps(self):
-        days = pd.date_range("2025-01-03", periods=4)
+        days = pd.date_range("2025-01-03", periods=6)
         history = pd.DataFrame(
             {
-                "ap_daily_value": [100.0, float("nan"), 0.0, 110.0],
-                "ap_cum_spent": [100.0, 100.0, 0.0, 100.0],
+                "ap_daily_value": [100.0, 110.0, float("nan"), float("nan"), 0.0, 120.0],
+                "ap_cum_spent": [100.0, 100.0, 100.0, 100.0, 0.0, 100.0],
             },
             index=days,
         )
         history["diff_previous_day"] = history["ap_daily_value"].diff()
         history["ap_cum_pnl"] = history["ap_daily_value"] - history["ap_cum_spent"]
-        market_value, capital = plot_wealth(history).data
-        self.assertIsNone(market_value.stackgroup)
-        self.assertFalse(market_value.connectgaps)
-        self.assertTrue(pd.isna(market_value.y[1]))
-        self.assertEqual(market_value.y[2], 0)
-        self.assertEqual(capital.y[1], 100)
+        figure = plot_wealth(history)
+        first_segment, second_segment, capital = figure.data
+        self.assertEqual(list(first_segment.x), list(days[:2]))
+        self.assertEqual(list(second_segment.x), list(days[-2:]))
+        self.assertEqual(second_segment.y[0], 0)
+        for segment in (first_segment, second_segment):
+            self.assertEqual(segment.fill, "tozeroy")
+            self.assertIsNone(segment.stackgroup)
+            self.assertFalse(segment.connectgaps)
+        self.assertEqual(figure.layout.xaxis.hoverformat, "%d/%m/%Y")
+        self.assertEqual(capital.y[2], 100)
+        self.assertEqual(capital.customdata[2], "—")
 
     def test_history_requests_only_open_positions_and_keeps_partial_sales(self):
         days = pd.to_datetime(["2025-01-03", "2025-01-04", "2025-01-06", "2025-01-07"])
