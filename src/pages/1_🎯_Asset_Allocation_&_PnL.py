@@ -225,7 +225,11 @@ st.markdown("## Wealth history of open positions")
 if df_wealth.empty:
     st.info("Your portfolio has no open positions to chart.")
 else:
-    if df_wealth["ap_daily_value"].isna().any():
+    if df_wealth["ap_partial_daily_value"].notna().any():
+        st.caption(
+            "When the full value is unavailable, the dotted line shows only priced positions."
+        )
+    elif df_wealth["ap_daily_value"].isna().any():
         st.caption("Gaps mark dates when at least one holding could not be priced.")
     fig = plot_wealth(df=df_wealth)
     st.plotly_chart(fig, use_container_width=True, config=PLT_CONFIG)

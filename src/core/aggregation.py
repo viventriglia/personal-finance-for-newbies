@@ -53,6 +53,7 @@ def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(
             columns=[
                 "ap_daily_value",
+                "ap_partial_daily_value",
                 "diff_previous_day",
                 "ap_cum_spent",
                 "ap_cum_pnl",
@@ -72,14 +73,19 @@ def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
     cumulative_spent = cash_flows.reindex(date_range, fill_value=0).cumsum()
 
     # Missing prices only affect days on which the instrument was held.
-    position_values = holdings.mul(prices).where(holdings.ne(0), 0.0)
+    held = holdings.ne(0)
+    position_values = holdings.mul(prices).where(held, 0.0)
     portfolio_value = position_values.sum(axis=1, min_count=len(ticker_list))
     df_wealth = portfolio_value.to_frame("ap_daily_value")
+    partially_priced = portfolio_value.isna() & (prices.notna() & held).any(axis=1)
+    df_wealth["ap_partial_daily_value"] = position_values.sum(axis=1).where(
+        partially_priced
+    )
     df_wealth["diff_previous_day"] = portfolio_value.diff()
     df_wealth["ap_cum_spent"] = cumulative_spent
     df_wealth["ap_cum_pnl"] = portfolio_value - cumulative_spent
     df_wealth["is_pricing_day"] = (
-        quotes.reindex(date_range).notna() & holdings.ne(0)
+        quotes.reindex(date_range).notna() & held
     ).any(axis=1)
     return df_wealth
 

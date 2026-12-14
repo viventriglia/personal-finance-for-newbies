@@ -83,6 +83,20 @@ def plot_wealth(df: pd.DataFrame) -> go.Figure:
                 ),
             )
         )
+    partial_value = df.get("ap_partial_daily_value")
+    if partial_value is not None and partial_value.notna().any():
+        fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=partial_value,
+                mode="lines+markers",
+                name="Priced positions only",
+                connectgaps=False,
+                line=dict(dash="dot", color="#C4A7E7"),
+                marker=dict(size=3, color="#C4A7E7"),
+                hovertemplate="Priced positions only: <b>%{y:,.0f}€</b><extra></extra>",
+            )
+        )
     fig.add_trace(
         go.Scatter(
             x=df.index,

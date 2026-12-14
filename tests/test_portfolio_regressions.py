@@ -26,6 +26,7 @@ class WealthHistoryTest(unittest.TestCase):
         history = pd.DataFrame(
             {
                 "ap_daily_value": [100.0, 110.0, float("nan"), float("nan"), 0.0, 120.0],
+                "ap_partial_daily_value": [None, None, 42.0, 45.0, None, None],
                 "ap_cum_spent": [100.0, 100.0, 100.0, 100.0, 0.0, 100.0],
             },
             index=days,
@@ -33,7 +34,7 @@ class WealthHistoryTest(unittest.TestCase):
         history["diff_previous_day"] = history["ap_daily_value"].diff()
         history["ap_cum_pnl"] = history["ap_daily_value"] - history["ap_cum_spent"]
         figure = plot_wealth(history)
-        first_segment, second_segment, capital = figure.data
+        first_segment, second_segment, partial, capital = figure.data
         self.assertEqual(list(first_segment.x), list(days[:2]))
         self.assertEqual(list(second_segment.x), list(days[-2:]))
         self.assertEqual(second_segment.y[0], 0)
@@ -42,6 +43,9 @@ class WealthHistoryTest(unittest.TestCase):
             self.assertIsNone(segment.stackgroup)
             self.assertFalse(segment.connectgaps)
         self.assertEqual(figure.layout.xaxis.hoverformat, "%d/%m/%Y")
+        self.assertEqual(partial.name, "Priced positions only")
+        self.assertEqual(partial.y[2], 42)
+        self.assertTrue(pd.isna(partial.y[0]))
         self.assertEqual(capital.y[2], 100)
         self.assertEqual(capital.customdata[2], "—")
 
@@ -82,6 +86,29 @@ class WealthHistoryTest(unittest.TestCase):
             wealth = get_wealth_history(transactions)
         load.assert_not_called()
         self.assertTrue(wealth.empty)
+
+    def test_partial_valuation_uses_only_priced_holdings(self):
+        days = pd.bdate_range("2025-01-06", periods=4)
+        transactions = pd.DataFrame(
+            {
+                "ticker_yf": ["AAA.MI", "BBB.MI"],
+                "transaction_date": [days[0], days[0]],
+                "shares": [2, 1],
+                "ap_amount": [200.0, 50.0],
+            }
+        )
+        prices = {
+            "AAA.MI": pd.Series([100.0, 102.0, 104.0], index=days[1:]),
+            "BBB.MI": pd.Series([50.0, 51.0], index=days[2:]),
+        }
+        with patch("core.aggregation.get_full_price_history", return_value=prices):
+            wealth = get_wealth_history(transactions)
+        self.assertTrue(pd.isna(wealth.loc[days[0], "ap_partial_daily_value"]))
+        self.assertEqual(wealth.loc[days[1], "ap_partial_daily_value"], 200)
+        self.assertTrue(pd.isna(wealth.loc[days[1], "ap_daily_value"]))
+        self.assertEqual(wealth.loc[days[2], "ap_daily_value"], 254)
+        self.assertTrue(pd.isna(wealth.loc[days[2], "ap_partial_daily_value"]))
+        self.assertEqual(get_portfolio_return_series(wealth).index[0], days[3])
 
     def test_weekend_purchase_uses_the_most_recent_quote(self):
         friday, saturday, monday = pd.to_datetime(
