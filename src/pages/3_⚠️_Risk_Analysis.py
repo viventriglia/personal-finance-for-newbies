@@ -3,7 +3,12 @@ from math import isfinite
 import streamlit as st
 
 from utils.market import get_max_common_history, get_risk_free_rate_last_value
-from utils.ui import write_disclaimer, check_session_sidebar, ensure_data_is_loaded
+from utils.ui import (
+    check_session_sidebar,
+    ensure_data_is_loaded,
+    show_historical_price_fallbacks,
+    write_disclaimer,
+)
 from core.risk import (
     get_drawdown,
     get_max_dd,
@@ -118,6 +123,7 @@ st.markdown("***")
 
 st.markdown("## Portfolio Risk-Adjusted Performance")
 st.caption("Portfolio metrics use the history of positions currently open.")
+show_historical_price_fallbacks(df_wealth.attrs.get("historical_fallbacks", {}))
 
 # 1. Impostazione del Risk Free Rate Dinamico
 default_rf = get_risk_free_rate_last_value(decimal=False)
@@ -181,7 +187,8 @@ col_c.metric(
 
 st.markdown("***")
 
-df_common_history = get_max_common_history(ticker_list=shares.index.to_list()).ffill()
+start_dates = df_transactions.groupby("ticker_yf")["transaction_date"].min().to_dict()
+df_common_history = get_max_common_history(shares.index.to_list(), start_dates).ffill()
 selected_prices = df_common_history.loc[first_day:last_day]
 if len(selected_prices) < 2 or selected_prices.isna().all().any():
     st.warning("There is not enough price history to analyse all open positions.")

@@ -2,7 +2,12 @@ import streamlit as st
 
 from utils.market import get_max_common_history
 from core.returns import get_period_returns, get_rolling_returns
-from utils.ui import write_disclaimer, check_session_sidebar, ensure_data_is_loaded
+from utils.ui import (
+    check_session_sidebar,
+    ensure_data_is_loaded,
+    show_historical_price_fallbacks,
+    write_disclaimer,
+)
 from utils.plot import plot_correlation_map, plot_returns, plot_rolling_returns
 from utils.var import (
     GLOBAL_STREAMLIT_STYLE,
@@ -49,7 +54,8 @@ if shares.empty:
     st.warning("Your portfolio has no open positions to analyse.")
     st.stop()
 
-df_common_history = get_max_common_history(ticker_list=shares.index.to_list()).ffill()
+start_dates = df_transactions.groupby("ticker_yf")["transaction_date"].min().to_dict()
+df_common_history = get_max_common_history(shares.index.to_list(), start_dates).ffill()
 first_transaction = df_transactions["transaction_date"].min()
 available_dates = df_common_history.loc[first_transaction:].index
 if len(available_dates) < 2 or df_common_history.isna().all().any():
@@ -117,6 +123,7 @@ fig = plot_correlation_map(
     df=df_rets.corr(),
     enhance_correlation=enhance_corr.lower(),
 )
+show_historical_price_fallbacks(df_common_history.attrs.get("historical_fallbacks", {}))
 st.plotly_chart(fig, use_container_width=True, config=PLT_CONFIG_NO_LOGO)
 
 st.markdown("***")

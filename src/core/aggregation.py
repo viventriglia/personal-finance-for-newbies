@@ -6,7 +6,7 @@ import pandas as pd
 import numpy as np
 
 from utils.var import CACHE_EXPIRE_SECONDS
-from utils.market import get_full_price_history
+from utils.market import get_full_price_history, historical_price_fallbacks
 
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
@@ -63,7 +63,9 @@ def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
         )
 
     date_range = pd.date_range(transactions["transaction_date"].min(), today, freq="D")
-    quotes = pd.DataFrame(get_full_price_history(ticker_list))
+    start_dates = transactions.groupby("ticker_yf")["transaction_date"].min().to_dict()
+    histories = get_full_price_history(ticker_list, start_dates)
+    quotes = pd.DataFrame(histories)
     prices = quotes.reindex(quotes.index.union(date_range)).sort_index().ffill()
     prices = prices.reindex(date_range)
 
@@ -87,6 +89,7 @@ def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
     df_wealth["is_pricing_day"] = (
         quotes.reindex(date_range).notna() & held
     ).any(axis=1)
+    df_wealth.attrs["historical_fallbacks"] = historical_price_fallbacks(histories)
     return df_wealth
 
 

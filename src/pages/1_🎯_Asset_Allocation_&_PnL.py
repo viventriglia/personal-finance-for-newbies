@@ -9,7 +9,12 @@ from utils.var import (
     FAVICON,
     DICT_GROUPBY_LEVELS,
 )
-from utils.ui import write_disclaimer, check_session_sidebar
+from utils.ui import (
+    check_session_sidebar,
+    ensure_data_is_loaded,
+    show_historical_price_fallbacks,
+    write_disclaimer,
+)
 from core.aggregation import (
     aggregate_by_ticker,
     get_pnl_by_asset_class,
@@ -18,7 +23,6 @@ from core.aggregation import (
 )
 from core.returns import xirr, twr
 from utils.plot import plot_sunburst, plot_wealth, plot_pnl_by_asset_class
-from utils.ui import ensure_data_is_loaded
 from utils.market import get_last_closing_price
 
 
@@ -225,6 +229,7 @@ st.markdown("## Wealth history of open positions")
 if df_wealth.empty:
     st.info("Your portfolio has no open positions to chart.")
 else:
+    show_historical_price_fallbacks(df_wealth.attrs.get("historical_fallbacks", {}))
     if df_wealth["ap_partial_daily_value"].notna().any():
         st.caption(
             "When the full value is unavailable, the dotted line shows only priced positions."

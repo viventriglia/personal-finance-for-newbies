@@ -6,6 +6,14 @@ from database.auth import login_user, register_user
 from database.fetch import load_data
 
 
+def show_historical_price_fallbacks(fallbacks: dict[str, str]) -> None:
+    for ticker, source in fallbacks.items():
+        st.warning(
+            f"Missing historical closes for **{ticker}** were supplemented with "
+            f"**{source}** on Yahoo Finance, a listing of the same share class."
+        )
+
+
 def write_disclaimer() -> None:
     st.markdown("***")
     st.markdown(

@@ -2,7 +2,7 @@ import sys
 import unittest
 from math import sqrt
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 from pydantic import ValidationError
@@ -17,6 +17,8 @@ from core.returns import (
 )
 from core.risk import get_portfolio_relative_risk_contribution, sharpe_ratio, sortino_ratio
 from database.fetch import save_user_target_weights
+from utils.listings import get_alternate_listings
+from utils.market import _get_ticker_history, get_full_price_history
 from utils.plot import plot_wealth
 
 
@@ -64,7 +66,7 @@ class WealthHistoryTest(unittest.TestCase):
         }
         with patch("core.aggregation.get_full_price_history", return_value=prices) as load:
             wealth = get_wealth_history(transactions)
-        load.assert_called_once_with(["BBB.MI"])
+        load.assert_called_once_with(["BBB.MI"], {"BBB.MI": days[0]})
         self.assertEqual(wealth.loc[days, "ap_daily_value"].tolist(), [200, 200, 220, 110])
         self.assertEqual(wealth.loc[days, "ap_cum_spent"].tolist(), [200, 200, 200, 90])
         self.assertEqual(wealth.loc[days[-1], "ap_cum_pnl"], 20)
@@ -128,6 +130,47 @@ class WealthHistoryTest(unittest.TestCase):
         self.assertEqual(wealth.loc[saturday, "ap_daily_value"], 100)
         monthly = get_portfolio_return_series(wealth, period="ME", last_day=monday)
         self.assertAlmostEqual(monthly.iloc[0], 0.10)
+
+
+class MarketHistoryTest(unittest.TestCase):
+    def test_fallback_extends_history_with_same_currency_quotes(self):
+        days = pd.to_datetime(["2024-11-04", "2026-11-05", "2026-11-06"])
+        primary = Mock(ticker="FUND.MI", history_metadata={"currency": "EUR"})
+        primary.history.return_value = pd.DataFrame({"Close": [60.0]}, index=days[1:2])
+        paris = Mock(ticker="OTHER.PA")
+        paris.history.return_value = pd.DataFrame(
+            {"Close": [59.0, 61.0, 62.0]}, index=days
+        )
+        self.addCleanup(_get_ticker_history.clear)
+        for currency in ("EUR", "USD"):
+            with self.subTest(currency=currency):
+                _get_ticker_history.clear()
+                paris.history_metadata = {"currency": currency}
+                with patch("utils.market.yf.Ticker", side_effect=[primary, paris]), patch(
+                    "utils.market.get_alternate_listings", return_value=["OTHER.PA"]
+                ) as lookup:
+                    history = get_full_price_history(
+                        ["FUND.MI"], {"FUND.MI": days[0]}
+                    )["FUND.MI"]
+                lookup.assert_called_once_with("FUND.MI", "EUR")
+                self.assertEqual(history.loc[days[1]], 60)
+                self.assertNotIn(days[2], history.index)
+                if currency == "EUR":
+                    self.assertEqual(history.loc[days[0]], 59)
+                    self.assertEqual(history.attrs["historical_fallback"], "OTHER.PA")
+                else:
+                    self.assertNotIn(days[0], history.index)
+
+    def test_listing_lookup_uses_verified_share_class_instead_of_ticker_similarity(self):
+        primary = [{"ticker": "FUND", "exchCode": "IM", "shareClassFIGI": "SAME_CLASS"}]
+        alternatives = primary + [
+            {"ticker": "FUND", "exchCode": "FP", "shareClassFIGI": "OTHER_CLASS"},
+            {"ticker": "OTHER", "exchCode": "FP", "shareClassFIGI": "SAME_CLASS"},
+        ]
+        get_alternate_listings.clear()
+        self.addCleanup(get_alternate_listings.clear)
+        with patch("utils.listings._map_listing", side_effect=[primary, alternatives]):
+            self.assertEqual(get_alternate_listings("FUND.MI", "EUR"), ["OTHER.PA"])
 
 
 class ClassReturnsTest(unittest.TestCase):

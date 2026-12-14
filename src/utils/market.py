@@ -4,7 +4,9 @@ from math import isfinite
 import streamlit as st
 import yfinance as yf
 import pandas as pd
+from yfinance.exceptions import YFException
 
+from utils.listings import get_alternate_listings
 from utils.var import CACHE_EXPIRE_SECONDS
 
 
@@ -68,28 +70,90 @@ def get_last_closing_price_from_api(ticker: str, days_of_delay: int = 5) -> list
     return closing_date
 
 
+def _get_yahoo_closes(ticker: yf.Ticker) -> pd.Series:
+    try:
+        history = ticker.history(period="max", interval="1d")
+    except (OSError, YFException):
+        history = pd.DataFrame()
+    if history.empty:
+        return pd.Series(index=pd.DatetimeIndex([]), dtype=float, name=ticker.ticker)
+    closes = history["Close"].rename(ticker.ticker)
+    dates = pd.DatetimeIndex(closes.index).tz_localize(None)
+    return closes.set_axis(dates.normalize()).sort_index()
+
+
+def _get_yahoo_currency(ticker: yf.Ticker) -> str | None:
+    try:
+        return ticker.history_metadata.get("currency")
+    except (OSError, YFException):
+        return None
+
+
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
-def get_full_price_history(ticker_list: list[str]) -> dict:
-    df_history = dict()
+def _get_ticker_history(symbol: str, start_date: pd.Timestamp | None) -> pd.Series:
+    ticker = yf.Ticker(symbol)
+    primary = _get_yahoo_closes(ticker)
+    first_quote = primary.first_valid_index()
+    if first_quote is not None and (start_date is None or first_quote <= start_date):
+        return primary
 
-    for ticker_ in ticker_list:
-        ticker_data = yf.Ticker(ticker_)
-        df_history[ticker_] = ticker_data.history(
-            period="max",
-            interval="1d",
-        )[
-            "Close"
-        ].rename(ticker_)
+    currency = _get_yahoo_currency(ticker)
+    if not currency:
+        return primary
 
-        dates = pd.DatetimeIndex(df_history[ticker_].index).tz_localize(None)
-        df_history[ticker_].index = dates.normalize()
+    try:
+        alternatives = get_alternate_listings(symbol, currency)
+    except (OSError, ValueError):
+        return primary
 
-    return df_history
+    best_history = pd.Series(dtype=float)
+    for alternate in alternatives:
+        listing = yf.Ticker(alternate)
+        closes = _get_yahoo_closes(listing)
+        closes = closes.loc[closes.gt(0) & closes.map(isfinite)]
+        if closes.empty or _get_yahoo_currency(listing) != currency:
+            continue
+        if first_quote is not None:
+            if closes.index[-1] < first_quote:
+                continue
+            closes = closes.loc[closes.index < first_quote]
+        if closes.empty:
+            continue
+        if best_history.empty or closes.index[0] < best_history.index[0]:
+            best_history = closes
+        if start_date is None or best_history.index[0] <= start_date:
+            break
+
+    if best_history.empty:
+        return primary
+    closes = primary.combine_first(best_history).rename(symbol)
+    closes.attrs["historical_fallback"] = best_history.name
+    return closes
+
+
+def get_full_price_history(
+    ticker_list: list[str], start_dates: dict[str, pd.Timestamp] | None = None
+) -> dict[str, pd.Series]:
+    start_dates = start_dates or {}
+    return {
+        symbol: _get_ticker_history(symbol, start_dates.get(symbol))
+        for symbol in ticker_list
+    }
+
+
+def historical_price_fallbacks(histories: dict[str, pd.Series]) -> dict[str, str]:
+    return {
+        ticker: closes.attrs["historical_fallback"]
+        for ticker, closes in histories.items()
+        if "historical_fallback" in closes.attrs
+    }
 
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
-def get_max_common_history(ticker_list: list[str]) -> pd.DataFrame:
-    full_history = get_full_price_history(ticker_list)
+def get_max_common_history(
+    ticker_list: list[str], start_dates: dict[str, pd.Timestamp] | None = None
+) -> pd.DataFrame:
+    full_history = get_full_price_history(ticker_list, start_dates)
     df_full_history = pd.concat(
         [full_history[t_] for t_ in ticker_list],
         axis=1,
@@ -97,7 +161,9 @@ def get_max_common_history(ticker_list: list[str]) -> pd.DataFrame:
     first_valid_dates = df_full_history.apply(pd.Series.first_valid_index).dropna()
     if first_valid_dates.empty:
         return df_full_history.iloc[:0]
-    return df_full_history.loc[first_valid_dates.max():]
+    common_history = df_full_history.loc[first_valid_dates.max():]
+    common_history.attrs["historical_fallbacks"] = historical_price_fallbacks(full_history)
+    return common_history
 
 
 @st.cache_data(ttl=10 * CACHE_EXPIRE_SECONDS, show_spinner=False)
