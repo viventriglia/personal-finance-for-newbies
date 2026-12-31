@@ -6,7 +6,7 @@ import pandas as pd
 import numpy as np
 
 from utils.var import CACHE_EXPIRE_SECONDS
-from utils.market import get_full_price_history
+from utils.market import get_full_price_history, historical_price_fallbacks
 
 
 @st.cache_data(ttl=CACHE_EXPIRE_SECONDS, show_spinner=False)
@@ -40,55 +40,56 @@ def aggregate_by_ticker(df: pd.DataFrame, in_pf_only: bool = False) -> pd.DataFr
 
 
 @st.cache_data(ttl=10 * CACHE_EXPIRE_SECONDS, show_spinner=False)
-def get_wealth_history(
-    df_transactions: pd.DataFrame, ticker_list: list[str]
-) -> pd.DataFrame:
-    begin_date = df_transactions["transaction_date"].min()
-    today = datetime.now().date()
-    date_range = pd.date_range(start=begin_date, end=today, freq="D")
-
-    # There may be missing data, for instance due to an ETF changing its name after
-    # one or more purchases (as happened to MWRD on 17/01/2024); since in these cases
-    # the history of the ‘old’ ETF is not retrieved, we assume that the first non-null
-    # price found can be propagated (as a constant) backwards
-    df_prices = (
-        pd.concat(
-            [get_full_price_history(ticker_list)[t_] for t_ in ticker_list],
-            axis=1,
+def get_wealth_history(df_transactions: pd.DataFrame) -> pd.DataFrame:
+    """Value the historical holdings of instruments still in the portfolio."""
+    today = pd.Timestamp(datetime.now().date())
+    transaction_days = pd.to_datetime(df_transactions["transaction_date"]).dt.normalize()
+    transactions = df_transactions.assign(transaction_date=transaction_days)
+    transactions = transactions[transactions["transaction_date"].le(today)]
+    net_shares = transactions.groupby("ticker_yf", sort=False)["shares"].sum()
+    ticker_list = net_shares.index[net_shares.ne(0)].to_list()
+    transactions = transactions[transactions["ticker_yf"].isin(ticker_list)]
+    if transactions.empty:
+        return pd.DataFrame(
+            columns=[
+                "ap_daily_value",
+                "ap_partial_daily_value",
+                "diff_previous_day",
+                "ap_cum_spent",
+                "ap_cum_pnl",
+                "is_pricing_day",
+            ],
+            index=pd.DatetimeIndex([]),
         )
-        .loc[begin_date:]
+
+    date_range = pd.date_range(transactions["transaction_date"].min(), today, freq="D")
+    start_dates = transactions.groupby("ticker_yf")["transaction_date"].min().to_dict()
+    histories = get_full_price_history(ticker_list, start_dates)
+    quotes = pd.DataFrame(histories)
+    prices = quotes.reindex(quotes.index.union(date_range)).sort_index().ffill()
+    prices = prices.reindex(date_range)
+
+    trades = transactions.groupby(["transaction_date", "ticker_yf"])["shares"].sum()
+    holdings = trades.unstack(fill_value=0).reindex(date_range, fill_value=0).cumsum()
+    cash_flows = transactions.groupby("transaction_date")["ap_amount"].sum()
+    cumulative_spent = cash_flows.reindex(date_range, fill_value=0).cumsum()
+
+    # Missing prices only affect days on which the instrument was held.
+    held = holdings.ne(0)
+    position_values = holdings.mul(prices).where(held, 0.0)
+    portfolio_value = position_values.sum(axis=1, min_count=len(ticker_list))
+    df_wealth = portfolio_value.to_frame("ap_daily_value")
+    partially_priced = portfolio_value.isna() & (prices.notna() & held).any(axis=1)
+    df_wealth["ap_partial_daily_value"] = position_values.sum(axis=1).where(
+        partially_priced
     )
-    df_prices = df_prices.reindex(date_range)
-    has_price_observation = df_prices.notna().any(axis=1)
-    df_prices = df_prices.bfill()
-
-    df_transactions = df_transactions[df_transactions["ticker_yf"].isin(ticker_list)]
-
-    df_asset_allocation = pd.DataFrame(index=date_range, columns=ticker_list, data=0.0)
-    df_cumulative_spent = pd.Series(index=date_range, data=0.0)
-
-    for (data, ticker), group in df_transactions.groupby(
-        ["transaction_date", "ticker_yf"]
-    ):
-        total_shares = group["shares"].sum()
-        total_spent = group["ap_amount"].sum()
-        df_asset_allocation.loc[data, ticker] += total_shares
-        df_cumulative_spent.loc[data] += total_spent
-
-    df_asset_allocation = df_asset_allocation.cumsum()
-    df_cumulative_spent = df_cumulative_spent.cumsum()
-
-    df_wealth = pd.DataFrame(
-        df_asset_allocation.multiply(df_prices.loc[begin_date:])
-        .ffill()
-        .sum(axis=1)
-        .rename("ap_daily_value")
-    )
-    df_wealth["diff_previous_day"] = df_wealth["ap_daily_value"].diff()
-    df_wealth["ap_cum_spent"] = df_cumulative_spent
-    df_wealth["ap_cum_pnl"] = df_wealth["ap_daily_value"] - df_wealth["ap_cum_spent"]
-    df_wealth["is_pricing_day"] = has_price_observation
-
+    df_wealth["diff_previous_day"] = portfolio_value.diff()
+    df_wealth["ap_cum_spent"] = cumulative_spent
+    df_wealth["ap_cum_pnl"] = portfolio_value - cumulative_spent
+    df_wealth["is_pricing_day"] = (
+        quotes.reindex(date_range).notna() & held
+    ).any(axis=1)
+    df_wealth.attrs["historical_fallbacks"] = historical_price_fallbacks(histories)
     return df_wealth
 
 
@@ -135,42 +136,3 @@ def get_pnl_by_asset_class(
     df_pnl["pnl"] = ((df_pnl["price"] - df_pnl["dca"]) * df_pnl["shares"]).astype(float)
     df_pnl = df_pnl.groupby(group_by)["pnl"].sum().reset_index().sort_values([group_by])
     return df_pnl
-
-
-def format_actions(
-    df: pd.DataFrame, is_ticker: bool, level_col: str, level_ui: str
-) -> pd.DataFrame:
-    df["Action"] = np.where(
-        df["delta_value"] > 0,
-        "BUY 🟢",
-        np.where(df["delta_value"] < 0, "SELL 🔴", "HOLD ⚪"),
-    )
-
-    df["weight_diff"] = (df["target_weight"] * 100) - df["current_weight"]
-
-    cols_to_show = [
-        level_col,
-        "Action",
-        "delta_value",
-        "weight_diff",
-    ]
-
-    if is_ticker:
-        cols_to_show.insert(1, "asset_class")
-        df["delta_shares"] = df["delta_value"] / df["price"]
-        cols_to_show.append("delta_shares")
-
-    res_df = df[cols_to_show].copy()
-    res_df.insert(0, "Execute", True)
-
-    rename_dict = {
-        level_col: level_ui,
-        "delta_value": "Amount to Trade (€)",
-        "weight_diff": "Difference in Weight (%)",
-        "delta_shares": "Shares to Trade (Approx.)",
-    }
-    if is_ticker:
-        rename_dict["asset_class"] = "Asset Class"
-    return res_df.rename(columns=rename_dict).sort_values(
-        "Amount to Trade (€)", ascending=False
-    )

@@ -2,7 +2,12 @@ import streamlit as st
 
 from utils.market import get_max_common_history
 from core.returns import get_period_returns, get_rolling_returns
-from utils.ui import write_disclaimer, check_session_sidebar, ensure_data_is_loaded
+from utils.ui import (
+    check_session_sidebar,
+    ensure_data_is_loaded,
+    show_historical_price_fallbacks,
+    write_disclaimer,
+)
 from utils.plot import plot_correlation_map, plot_returns, plot_rolling_returns
 from utils.var import (
     GLOBAL_STREAMLIT_STYLE,
@@ -44,8 +49,18 @@ df_n_shares = (
     .agg(n_shares=("shares", "sum"))
     .sort_values("n_shares", ascending=False)
 )
-ticker_list = df_n_shares.loc[~(df_n_shares == 0).all(axis=1)].index.unique().to_list()
-df_common_history = get_max_common_history(ticker_list=ticker_list)
+shares = df_n_shares.loc[df_n_shares["n_shares"].ne(0), "n_shares"]
+if shares.empty:
+    st.warning("Your portfolio has no open positions to analyse.")
+    st.stop()
+
+start_dates = df_transactions.groupby("ticker_yf")["transaction_date"].min().to_dict()
+df_common_history = get_max_common_history(shares.index.to_list(), start_dates).ffill()
+first_transaction = df_transactions["transaction_date"].min()
+available_dates = df_common_history.loc[first_transaction:].index
+if len(available_dates) < 2 or df_common_history.isna().all().any():
+    st.warning("There is not enough price history to analyse all open positions.")
+    st.stop()
 
 st.markdown("## Global settings")
 
@@ -69,20 +84,23 @@ freq = col_r_up.radio(
 
 st.markdown("<br>", unsafe_allow_html=True)
 col_l_mid, col_c_mid, col_r_mid = st.columns([0.3, 1, 0.3], gap="small")
-first_transaction = df_transactions["transaction_date"].sort_values().values[0]
-
 first_day, last_day = col_c_mid.select_slider(
     "Select a time slice:",
     options=df_common_history.index,
-    value=[
-        max(df_common_history.index[0], first_transaction),
-        df_common_history.index[-1],
-    ],
+    value=[available_dates[0], available_dates[-1]],
     format_func=lambda value: str(value)[:10],
     label_visibility="collapsed",
 )
 
 st.markdown("***")
+
+if level != "Tickers":
+    st.caption("Class returns use a basket with today’s share quantities.")
+
+selected_prices = df_common_history.loc[first_day:last_day]
+if len(selected_prices) < 2:
+    st.info("Select at least two quote dates to calculate returns.")
+    st.stop()
 
 st.markdown(f"## Correlation of {freq.lower().replace('day','dai')}ly returns")
 
@@ -94,9 +112,9 @@ enhance_corr = st.radio(
 )
 
 df_rets = get_period_returns(
-    df=df_common_history.loc[first_day:last_day, :],
+    df=selected_prices,
     df_registry=df_registry,
-    tickers_to_evaluate=ticker_list,
+    shares=shares,
     period=DICT_FREQ_RESAMPLE[freq],
     level=DICT_GROUPBY_LEVELS[level],
 )
@@ -105,6 +123,7 @@ fig = plot_correlation_map(
     df=df_rets.corr(),
     enhance_correlation=enhance_corr.lower(),
 )
+show_historical_price_fallbacks(df_common_history.attrs.get("historical_fallbacks", {}))
 st.plotly_chart(fig, use_container_width=True, config=PLT_CONFIG_NO_LOGO)
 
 st.markdown("***")
@@ -140,17 +159,20 @@ cols = col_l_lw.multiselect(
     key="sel_lev_2",
 )
 
-window = col_r_lw.slider(
-    "Choose a rolling window:",
-    min_value=1,
-    max_value=df_common_history.loc[first_day:last_day, :].shape[0] - 2,
-    value=30,
-)
+max_window = len(selected_prices) - 1
+window = 1
+if max_window > 1:
+    window = col_r_lw.slider(
+        "Choose a rolling window:",
+        min_value=1,
+        max_value=max_window,
+        value=min(30, max_window),
+    )
 
 df_roll_ret = get_rolling_returns(
-    df_prices=df_common_history.loc[first_day:last_day, :].ffill(),
+    df_prices=selected_prices,
     df_registry=df_registry,
-    tickers_to_evaluate=ticker_list,
+    shares=shares,
     level=DICT_GROUPBY_LEVELS[level],
     window=window,
 )[cols]

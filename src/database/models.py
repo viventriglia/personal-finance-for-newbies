@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from math import fsum, isclose, isfinite
 from typing import Literal
 import re
 
@@ -50,3 +51,17 @@ class TargetWeightModel(BaseModel):
     level: Literal["Macro Asset Classes", "Asset Classes", "Tickers"]
     targets: dict[str, float]
     updated: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    @field_validator("targets")
+    @classmethod
+    def validate_targets(cls, targets: dict[str, float]) -> dict[str, float]:
+        if any(
+            not isfinite(weight) or not 0 <= weight <= 100 for weight in targets.values()
+        ):
+            raise ValueError("Each target weight must be a number between 0% and 100%.")
+        total = fsum(targets.values())
+        if not isclose(total, 100.0, rel_tol=0.0, abs_tol=0.1):
+            raise ValueError(
+                f"Target weights must sum to 100%. Current sum: {total:.1f}%."
+            )
+        return targets
