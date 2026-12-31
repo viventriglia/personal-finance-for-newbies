@@ -10,6 +10,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from core.aggregation import get_wealth_history
+from core.rebalancing import plan_cash_trades, round_target_weights
 from core.returns import (
     get_period_returns,
     get_portfolio_return_series,
@@ -236,6 +237,11 @@ class RiskRatiosTest(unittest.TestCase):
 
 
 class TargetWeightsTest(unittest.TestCase):
+    def test_default_targets_sum_to_100_after_rounding(self):
+        rounded = round_target_weights(pd.Series([100 / 6] * 6))
+        self.assertAlmostEqual(rounded.sum(), 100.0)
+        self.assertEqual(rounded.tolist(), [16.7, 16.7, 16.7, 16.7, 16.6, 16.6])
+
     def test_invalid_targets_are_rejected_before_touching_mongo(self):
         for targets in (
             {"AAA.MI": 40, "BBB.MI": 20},
@@ -257,3 +263,55 @@ class TargetWeightsTest(unittest.TestCase):
         self.assertEqual(call.args[0], {"user_id": "test-user", "level": "Tickers"})
         self.assertEqual(call.args[1]["$set"]["targets"], targets)
         self.assertTrue(call.kwargs["upsert"])
+
+
+class CashRebalancingTest(unittest.TestCase):
+    def setUp(self):
+        self.positions = pd.DataFrame(
+            {
+                "ticker": ["AAA.MI", "BBB.MI", "CCC.MI", "DDD.MI"],
+                "asset_class": ["Stock", "Stock", "Bond", "Bond"],
+                "current_value": [700.0, 100.0, 150.0, 50.0],
+            }
+        )
+        self.targets = pd.Series({"Stock": 0.3, "Bond": 0.7})
+
+    def test_full_budget_allows_buys_above_target(self):
+        for ticker, expected in (("AAA.MI", [998, 0, 0, 0]), ("DDD.MI", [0, 0, 0, 998])):
+            with self.subTest(ticker=ticker):
+                trades = plan_cash_trades(
+                    self.positions, "asset_class", self.targets, 1000, 2, [ticker], [],
+                    spend_full_budget=True,
+                )
+                self.assertEqual(trades.tolist(), expected)
+
+    def test_buy_only_uses_cash_after_fees_for_selected_ticker(self):
+        trades = plan_cash_trades(
+            self.positions, "asset_class", self.targets, 100.0, 2.0, ["DDD.MI"], []
+        )
+        self.assertEqual(trades.tolist(), [0, 0, 0, 98])
+
+    def test_selected_sale_is_capped_and_net_proceeds_fund_both_buys(self):
+        trades = plan_cash_trades(
+            self.positions,
+            "asset_class",
+            self.targets,
+            100.0,
+            2.0,
+            ["CCC.MI", "DDD.MI"],
+            ["BBB.MI"],
+        )
+        self.assertEqual(trades.tolist(), [0, -100, 145.5, 48.5])
+        self.assertAlmostEqual(trades.sum() + 3 * 2.0, 100.0)
+
+    def test_budget_can_cover_only_one_order(self):
+        trades = plan_cash_trades(
+            self.positions,
+            "asset_class",
+            self.targets,
+            6.0,
+            5.0,
+            ["CCC.MI", "DDD.MI"],
+            [],
+        )
+        self.assertEqual(trades.tolist(), [0, 0, 1, 0])
