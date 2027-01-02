@@ -1,0 +1,60 @@
+name: Pre-merge CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pre-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Pre-merge checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: pfn-ci
+      STREAMLIT_MONGO__URI: ""
+    steps:
+      - name: Check out the PR merge commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check the diff and Compose configuration
+        run: |
+          git diff --check HEAD^1 HEAD
+          touch .env
+          docker compose config --quiet
+
+      - name: Build the application from the lock file
+        run: docker compose build pfn_app
+
+      - name: Check container startup, health and runtime user
+        run: |
+          docker compose up --no-build --wait --wait-timeout 90
+          container="$(docker compose ps -q pfn_app)"
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$container")" = healthy
+          test "$(docker compose exec -T pfn_app id -u)" -ne 0
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8501/_stcore/health
+
+      - name: Run regression and Streamlit tests in the production image
+        run: |
+          container="$(docker compose ps -q pfn_app)"
+          image="$(docker inspect --format '{{.Image}}' "$container")"
+          docker run --rm --network none \
+            --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
+            --entrypoint python "$image" -m unittest discover -s tests -v
+
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --no-color pfn_app
+
+      - name: Clean up
+        if: always()
+        run: docker compose down
