@@ -10,7 +10,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from core.aggregation import get_wealth_history
-from core.rebalancing import plan_cash_trades, round_target_weights
+from core.rebalancing import plan_cash_trades, plan_whole_share_trades, round_target_weights
 from core.returns import (
     get_period_returns,
     get_portfolio_return_series,
@@ -275,6 +275,37 @@ class CashRebalancingTest(unittest.TestCase):
             }
         )
         self.targets = pd.Series({"Stock": 0.3, "Bond": 0.7})
+
+    def test_whole_share_plan_uses_sales_and_reserves_fees(self):
+        positions = self.positions.assign(price=10.0, shares=self.positions.current_value / 10)
+        trades = plan_whole_share_trades(
+            positions, "asset_class", self.targets, 100, 2, ["DDD.MI"], ["BBB.MI"]
+        )
+        self.assertEqual(trades.tolist(), [0, -10, 0, 19])
+        self.assertEqual(trades.dot(positions["price"]) + 2 * trades.ne(0).sum(), 94)
+
+    def test_whole_share_plan_only_exceeds_targets_within_drift_tolerance(self):
+        positions = pd.DataFrame(
+            {
+                "ticker": ["AAA.MI", "BBB.MI"],
+                "price": [6.0, 4.0],
+                "shares": [4, 6],
+                "current_value": [24.0, 24.0],
+            }
+        )
+        targets = pd.Series({"AAA.MI": 0.5, "BBB.MI": 0.5})
+        args = (positions, "ticker", targets, 12, 1, ["AAA.MI", "BBB.MI"], [])
+        self.assertEqual(plan_whole_share_trades(*args).tolist(), [0, 0])
+        self.assertEqual(
+            plan_whole_share_trades(*args, spend_full_budget=True).tolist(), [0, 0]
+        )
+
+        # The same two orders change the weights less in a larger portfolio.
+        positions[["shares", "current_value"]] *= 100
+        self.assertEqual(plan_whole_share_trades(*args).tolist(), [0, 0])
+        self.assertEqual(
+            plan_whole_share_trades(*args, spend_full_budget=True).tolist(), [1, 1]
+        )
 
     def test_full_budget_allows_buys_above_target(self):
         for ticker, expected in (("AAA.MI", [998, 0, 0, 0]), ("DDD.MI", [0, 0, 0, 998])):

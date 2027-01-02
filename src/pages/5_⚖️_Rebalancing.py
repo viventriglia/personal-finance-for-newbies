@@ -18,7 +18,9 @@ from utils.ui import (
 from core.aggregation import aggregate_by_ticker
 from core.rebalancing import (
     MIN_TRADE_VALUE,
+    WHOLE_SHARE_DRIFT_TOLERANCE_PP,
     plan_cash_trades,
+    plan_whole_share_trades,
     round_target_weights,
 )
 from utils.market import get_last_closing_price
@@ -220,8 +222,11 @@ with tab2:
     spend_full_budget = st.checkbox(
         "Invest all available cash, even above target weights",
         value=False,
-        help="Split the budget by the gaps to target. If none of the selected ETFs "
-        "is below target, use their current position sizes.",
+        help=(
+            "Allow buys above target to invest more cash. The whole-share plan "
+            f"allows up to {WHOLE_SHARE_DRIFT_TOLERANCE_PP:g} percentage points "
+            "of extra total weight deviation compared with the plan without this option."
+        ),
     )
     no_sales = st.checkbox("Don't sell anything", value=True)
     sell_tickers = st.multiselect(
@@ -229,10 +234,10 @@ with tab2:
     )
     if level_ui != "Tickers":
         st.caption(
-            "Class trades are split by the current sizes of the selected holdings."
+            "The fractional plan splits class trades by the current sizes of the selected holdings."
         )
 
-    cash_orders = plan_cash_trades(
+    cash_plan_inputs = dict(
         positions=df_merged,
         level_col=level_col,
         target_weights=df_res.set_index(level_col)["target_weight"],
@@ -242,23 +247,42 @@ with tab2:
         sell_tickers=[] if no_sales else sell_tickers,
         spend_full_budget=spend_full_budget,
     )
+    cash_orders = plan_cash_trades(**cash_plan_inputs)
+    whole_shares = plan_whole_share_trades(**cash_plan_inputs)
+    if whole_shares is None:
+        st.warning(
+            "The whole-share optimizer could not finish. The fractional plan is available below."
+        )
+
     traded = cash_orders.ne(0)
-    if traded.any():
-        orders = df_merged.loc[traded, ["ticker", "price"]].copy()
-        orders["action"] = np.where(cash_orders[traded].gt(0), "Buy", "Sell")
-        orders["amount"] = cash_orders[traded].abs()
+    displayed = traded if whole_shares is None else traded | whole_shares.ne(0)
+    if displayed.any():
+        orders = df_merged.loc[displayed, ["ticker", "price"]].copy()
+        amounts = cash_orders.loc[displayed]
+        orders["action"] = np.select(
+            [amounts.gt(0), amounts.lt(0)], ["Buy", "Sell"], default="—"
+        )
+        orders["amount"] = amounts.abs()
         orders["units"] = orders["amount"] / orders["price"]
+        orders["whole_units"] = (
+            pd.NA if whole_shares is None else whole_shares.loc[displayed]
+        )
         st.dataframe(
             orders,
-            column_order=["ticker", "action", "amount", "units"],
+            column_order=["ticker", "action", "amount", "units", "whole_units"],
             column_config={
                 "ticker": "Ticker",
-                "action": "Action",
+                "action": "Fractional Action",
                 "amount": st.column_config.NumberColumn(
                     "Trade Amount", format="%.2f €"
                 ),
                 "units": st.column_config.NumberColumn(
                     "Shares (Approx.)", format="%.2f"
+                ),
+                "whole_units": st.column_config.NumberColumn(
+                    "Whole Shares",
+                    format="%d",
+                    help="Positive quantities are buys. Negative quantities are sells.",
                 ),
             },
             hide_index=True,
@@ -267,6 +291,14 @@ with tab2:
     else:
         st.caption("No trades match the selected ETFs, targets and budget.")
 
+    if whole_shares is not None:
+        whole_fees = whole_shares.ne(0).sum() * broker_fee
+        whole_spent = whole_shares.dot(df_merged["price"]) + whole_fees
+        st.caption(
+            f"Whole-share plan · Cash left € {max(0.0, cash_to_invest - whole_spent):,.2f}"
+            f" · Fees € {whole_fees:,.2f}. Uses the latest available closing prices."
+        )
+    st.markdown("#### Fractional plan")
     orders_by_group = cash_orders.groupby(df_merged[level_col]).sum()
     display_rebalance_simulation(
         positions=df_res,
