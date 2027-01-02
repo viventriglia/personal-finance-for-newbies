@@ -52,26 +52,62 @@ def plot_pnl_by_asset_class(
 
 
 def plot_wealth(df: pd.DataFrame) -> go.Figure:
-    fig = px.area(
-        data_frame=df, x=df.index, y="ap_daily_value", custom_data=["diff_previous_day"]
+    fig = go.Figure()
+    hover_values = (
+        df[["diff_previous_day", "ap_cum_pnl"]]
+        .map(lambda value: f"{value:,.0f}€", na_action="ignore")
+        .fillna("—")
     )
-    fig.update_traces(
-        hovertemplate=(
-            "Portfolio value: <b>%{y:,.0f}€</b>"
-            "<extra>P&L vs previous day: %{customdata:,.0f}€</extra>"
+    has_valuation = df["ap_daily_value"].notna()
+    # Plotly connects the fill across missing values within a single trace.
+    segment_ids = has_valuation.ne(has_valuation.shift()).cumsum()
+    segments = df.loc[has_valuation].groupby(segment_ids[has_valuation], sort=False)
+    for index, (_, segment) in enumerate(segments):
+        fig.add_trace(
+            go.Scatter(
+                x=segment.index,
+                y=segment["ap_daily_value"],
+                mode="markers" if len(segment) == 1 else "lines",
+                name="Market value",
+                legendgroup="market-value",
+                showlegend=index == 0,
+                connectgaps=False,
+                line=dict(color="lightskyblue"),
+                marker=dict(color="lightskyblue"),
+                fill="tozeroy",
+                fillcolor="rgba(135, 206, 250, 0.4)",
+                customdata=hover_values.loc[segment.index, "diff_previous_day"],
+                hovertemplate=(
+                    "Market value: <b>%{y:,.0f}€</b>"
+                    "<extra>Change since previous day: %{customdata}</extra>"
+                ),
+            )
         )
-    )
+    partial_value = df.get("ap_partial_daily_value")
+    if partial_value is not None and partial_value.notna().any():
+        fig.add_trace(
+            go.Scatter(
+                x=df.index,
+                y=partial_value,
+                mode="lines+markers",
+                name="Priced positions only",
+                connectgaps=False,
+                line=dict(dash="dot", color="#C4A7E7"),
+                marker=dict(size=3, color="#C4A7E7"),
+                hovertemplate="Priced positions only: <b>%{y:,.0f}€</b><extra></extra>",
+            )
+        )
     fig.add_trace(
         go.Scatter(
             x=df.index,
             y=df["ap_cum_spent"],
             mode="lines",
-            name="Cumulative Spent",
-            line=dict(dash="6px", width=1.5, color="bisque"),
-            customdata=df["ap_cum_pnl"],
+            name="Net capital invested",
+            line=dict(dash="dash", width=1.5, color="bisque", shape="hv"),
+            customdata=hover_values["ap_cum_pnl"],
             hovertemplate=(
-                "Invested capital: <b>%{y:,.0f}€</b>"
-                "<extra>Ap-/De-preciation: %{customdata:,.0f}€</extra>"
+                "Net capital invested: <b>%{y:,.0f}€</b>"
+                "<extra>Value minus net capital: %{customdata}</extra>"
             ),
         )
     )
@@ -81,9 +117,9 @@ def plot_wealth(df: pd.DataFrame) -> go.Figure:
         hoverlabel_font_size=PLT_FONT_SIZE,
         hovermode="x",
         margin=dict(l=0, r=0, t=20, b=20),
-        xaxis=dict(title=""),
+        xaxis=dict(title="", hoverformat="%d/%m/%Y"),
         yaxis=dict(title="", showgrid=False, tickformat=",.0f", ticksuffix=" €"),
-        showlegend=False,
+        legend=dict(orientation="h"),
     )
     return fig
 

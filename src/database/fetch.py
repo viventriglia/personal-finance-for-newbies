@@ -110,11 +110,12 @@ def get_user_target_weights(user_id: str, level: str) -> dict | None:
     return None
 
 
-def save_user_target_weights(user_id: str, level: str, targets: dict) -> None:
+def save_user_target_weights(
+    user_id: str, level: str, targets: dict[str, float]
+) -> None:
+    model = TargetWeightModel(user_id=user_id, level=level, targets=targets)
     client = init_connection()
     db = client["pfn"]
-
-    model = TargetWeightModel(user_id=user_id, level=level, targets=targets)
 
     db["target_weights"].update_one(
         {"user_id": user_id, "level": level}, {"$set": model.model_dump()}, upsert=True
